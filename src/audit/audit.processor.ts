@@ -3,7 +3,7 @@ import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import { NeonDatabase } from 'drizzle-orm/neon-serverless';
 import { DRIZZLE_DB } from 'src/db/drizzle.provider';
-import { securityEvents } from 'src/db/security.events.schema';
+import { AuditRepository } from './audit.repository';
 
 @Processor('audit')
 @Injectable()
@@ -13,6 +13,7 @@ export class AuditProcessor extends WorkerHost {
   constructor(
     @Inject(DRIZZLE_DB)
     private readonly db: NeonDatabase,
+    private readonly auditRepo: AuditRepository,
   ) {
     super();
   }
@@ -26,23 +27,13 @@ export class AuditProcessor extends WorkerHost {
         throw new Error('Invalid job data: missing required fields');
       }
 
-      await this.db.insert(securityEvents).values({
-        eventType: data.eventType,
-        actorId: data.actorId,
-        actorType: data.actorType,
-        targetId: data.targetId,
-        ipAddress: data.context.ipAddress,
-        userAgent: data.context.userAgent,
-        source: data.context.source,
-        metadata: data.metadata,
-        severity: data.severity,
-      });
+      await this.auditRepo.addAudit(data);
 
       this.logger.log(`Successfully stored audit event ${job.id}`);
       return { stored: true };
     } catch (error) {
       const isRetryable = this.isRetryableError(error);
-      
+
       this.logger.error(
         `Job ${job.id} failed (attempt ${job.attemptsMade}/${job.opts.attempts}): ${error.message}`,
         error.stack,
@@ -78,7 +69,7 @@ export class AuditProcessor extends WorkerHost {
   @OnWorkerEvent('failed')
   onFailed(job: Job, error: Error) {
     const isLastAttempt = job.attemptsMade >= (job.opts.attempts || 1);
-    
+
     if (isLastAttempt) {
       this.logger.error(
         `❌ Job ${job.id} PERMANENTLY FAILED after ${job.attemptsMade} attempts`,
